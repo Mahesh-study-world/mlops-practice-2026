@@ -9,12 +9,17 @@ from azureml.core.authentication import InteractiveLoginAuthentication
 from azureml.core import Run
 
 #------------------------------Auth-------------------------------#
-interactive_auth = InteractiveLoginAuthentication(tenant_id="48dbabfc-37fa-4dd4-913c-cd7091a8ea08", force=True)
-
-ws = Workspace(subscription_id = "82cfc0a9-b871-4f48-bb9a-0f9e00faacf9",
-                workspace_name = "ram",
-                resource_group = "ram",
-                auth = interactive_auth)
+# Prefer Workspace.from_config() when running inside AML.
+# Fall back to env vars if no config file exists.
+try:
+    ws = Workspace.from_config()
+except Exception:
+    interactive_auth = InteractiveLoginAuthentication(tenant_id=os.getenv("AZURE_TENANT_ID"), force=True)
+    ws = Workspace(
+        subscription_id=os.getenv("AZURE_SUBSCRIPTION_ID"),
+        workspace_name=os.getenv("AZURE_WORKSPACE_NAME"),
+        resource_group=os.getenv("AZURE_RESOURCE_GROUP"),
+        auth=interactive_auth)
 
 #------------------------------End Auth-------------------------------#
 #------------------------------Data Import-------------------------------#
@@ -27,13 +32,29 @@ datastore = Datastore.get(ws, data_store_name)
 
 #------------------------------Argparser-------------------------------#
 parser = argparse.ArgumentParser()
-parser.add_argument("--prep", type=str)
+parser.add_argument("--prep", type=str, default="tmp/wrangled.csv",
+                    help="Local CSV filename or path inside the datastore")
 args = parser.parse_args()
 #------------------------------Run-------------------------------#
 run = Run.get_context()
 #------------------------------Read_data-------------------------------#
-#df = Dataset.Tabular.from_delimited_files(path=[(datastore, "diabetes.csv")]).to_pandas_dataframe()
-df = Dataset.Tabular.from_delimited_files(path=[(datastore, args.prep)]).to_pandas_dataframe()
+print("Looking for preprocessed input file:", args.prep)
+if os.path.isfile(args.prep):
+    print(f"Loading local file from: {args.prep}")
+    df = pd.read_csv(args.prep)
+else:
+    print(f"Local file not found. Loading from datastore path: {args.prep}")
+    try:
+        df = Dataset.Tabular.from_delimited_files(
+            path=[(datastore, args.prep)],
+            validate=False
+        ).to_pandas_dataframe()
+        print(f"Successfully loaded from datastore: {args.prep}")
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to load {args.prep} from datastore. "
+            "Ensure data_wrangling.py has run successfully and uploaded tmp/wrangled.csv to the datastore."
+        ) from exc
 
 #------------------------------Transf/prep-------------------------------#
 #Drop duplicates

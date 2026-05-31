@@ -14,12 +14,17 @@ from azureml.core.authentication import InteractiveLoginAuthentication
 from azureml.core import Run
 
 #------------------------------Auth-------------------------------#
-interactive_auth = InteractiveLoginAuthentication(tenant_id="48dbabfc-37fa-4dd4-913c-cd7091a8ea08", force=True)
-
-ws = Workspace(subscription_id = "82cfc0a9-b871-4f48-bb9a-0f9e00faacf9",
-                workspace_name = "ram",
-                resource_group = "ram",
-                auth = interactive_auth)
+# Prefer Workspace.from_config() when running inside AML.
+# Fall back to env vars if no config file exists.
+try:
+    ws = Workspace.from_config()
+except Exception:
+    interactive_auth = InteractiveLoginAuthentication(tenant_id=os.getenv("AZURE_TENANT_ID"), force=True)
+    ws = Workspace(
+        subscription_id=os.getenv("AZURE_SUBSCRIPTION_ID"),
+        workspace_name=os.getenv("AZURE_WORKSPACE_NAME"),
+        resource_group=os.getenv("AZURE_RESOURCE_GROUP"),
+        auth=interactive_auth)
 
 #------------------------------End Auth-------------------------------#
 #------------------------------Data Import-------------------------------#
@@ -32,12 +37,28 @@ datastore = Datastore.get(ws, data_store_name)
 
 #------------------------------Argparser-------------------------------#
 parser = argparse.ArgumentParser()
-parser.add_argument("--train", type=str)
+parser.add_argument("--train", type=str, default="tmp/preprocessed.csv",
+                    help="Local CSV filename or path inside the datastore")
 args = parser.parse_args()
 #------------------------------Modeling-------------------------------#
 #------------------------------Read_data-------------------------------#
-#df = Dataset.Tabular.from_delimited_files(path=[(datastore, "diabetes.csv")]).to_pandas_dataframe()
-df = Dataset.Tabular.from_delimited_files(path=[(datastore, args.train)]).to_pandas_dataframe()
+print("Looking for training data file:", args.train)
+if os.path.isfile(args.train):
+    print(f"Loading local file from: {args.train}")
+    df = pd.read_csv(args.train)
+else:
+    print(f"Local file not found. Loading from datastore path: {args.train}")
+    try:
+        df = Dataset.Tabular.from_delimited_files(
+            path=[(datastore, args.train)],
+            validate=False
+        ).to_pandas_dataframe()
+        print(f"Successfully loaded from datastore: {args.train}")
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to load {args.train} from datastore. "
+            "Ensure preprocessing.py has run successfully and uploaded tmp/preprocessed.csv to the datastore."
+        ) from exc
 
 target_col = "Outcome"
 test_size = .2
@@ -51,6 +72,7 @@ X_train, X_test, y_train, y_test = train_test_split(X, y, test_size = test_size,
 n_estimators = [100, 200, 500]
 #------------------------------Run-------------------------------#
 run = Run.get_context()
+os.makedirs("outputs", exist_ok=True)
 for i in n_estimators:
     model_rf = RandomForestClassifier(n_estimators=i).fit(X_train, y_train)
     pred_rf = model_rf.predict(X_test)
@@ -68,7 +90,7 @@ for i in n_estimators:
     joblib.dump(value = model_rf, filename = filename)
     run.upload_file(name=model_name, path_or_stream = filename)
 
-    run.complete()
+run.complete()
 #------------------------------Export Data-------------------------------#
 path = "tmp/"
 try:
